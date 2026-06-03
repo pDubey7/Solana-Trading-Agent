@@ -71,6 +71,7 @@ function earlyIgnore(
   reason: string,
   candidate: ScoutCandidate,
 ): FinalDecision {
+  console.log('[pipeline] IGNORE —', reason, 'for token', candidate.tokenMint.slice(0, 8));
   return {
     action: 'IGNORE',
     finalSizeSol: 0,
@@ -91,29 +92,40 @@ function earlyIgnore(
 export async function runPipeline(
   candidate: ScoutCandidate,
 ): Promise<FinalDecision> {
+  console.log('[pipeline] starting for', candidate.tokenMint.slice(0, 8));
   try {
     // ── Fetch scoring data before any AI call ──────────────────────────────
+    console.log('[pipeline] fetching scores...');
     const [tokenScore, volumeAnalysis] = await Promise.all([
       scoreToken(candidate.tokenMint),
       analyzeVolume(candidate.tokenMint),
     ]);
+    console.log('[pipeline] scores fetched, running hard rules...');
 
     // ── Hard rules: deterministic gates that save Claude API calls ─────────
-    if (candidate.alphaScore < 35)
-      return earlyIgnore('low_alpha_wallet', candidate);
+    const ignoreReason =
+      candidate.alphaScore < 35         ? 'low_alpha_wallet'       :
+      tokenScore.safetyScore < 40       ? 'low_safety_score'       :
+      !tokenScore.mintAuthorityRevoked  ? 'mint_authority_active'  :
+      tokenScore.liquidityScore < 20    ? 'low_liquidity'          :
+      null;
 
-    if (tokenScore.safetyScore < 40)
-      return earlyIgnore('low_safety_score', candidate);
-
-    if (!tokenScore.mintAuthorityRevoked)
-      return earlyIgnore('mint_authority_active', candidate);
-
-    if (tokenScore.liquidityScore < 20)
-      return earlyIgnore('low_liquidity', candidate);
+    if (ignoreReason) {
+      const ignored = earlyIgnore(ignoreReason, candidate);
+      const dbId = await persistDecision(ignored, candidate);
+      ignored.dbId = dbId;
+      await redis
+        .publish(DECISIONS_CHANNEL, JSON.stringify({ ...ignored, dbId }))
+        .catch(() => {});
+      return ignored;
+    }
 
     // ── All gates passed — run the AI pipeline ─────────────────────────────
+    console.log('[pipeline] hard rules passed, calling analyst...');
     const analystResult = await analyzeCandidate(candidate, tokenScore, volumeAnalysis);
+    console.log('[pipeline] analyst done, calling strategy...');
     const strategyDecision = await determineStrategy(analystResult);
+    console.log('[pipeline] strategy done, calling risk...');
     const riskAssessment = await assessRisk(strategyDecision);
 
     const decision: FinalDecision = {
@@ -139,12 +151,11 @@ export async function runPipeline(
 
     await trackPosition(decision, dbId);
 
-    if (decision.approved) {
-      await redis
-        .publish(DECISIONS_CHANNEL, JSON.stringify({ ...decision, dbId }))
-        .catch(() => {});
-    }
+    await redis
+      .publish(DECISIONS_CHANNEL, JSON.stringify({ ...decision, dbId }))
+      .catch(() => {});
 
+    console.log('[pipeline] complete, action:', decision.action);
     console.log(
       `[orchestrator] decision=${decision.action} approved=${decision.approved} ` +
         `claudeCalled=${decision.claudeCalled} confidence=${decision.confidence} ` +
@@ -155,7 +166,7 @@ export async function runPipeline(
     return decision;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    console.error('[orchestrator] pipeline error:', message);
+    console.error('[pipeline] ERROR:', err);
     return {
       action: 'IGNORE',
       finalSizeSol: 0,
@@ -185,20 +196,26 @@ export async function runPipelineFromEvent(
 
 export function startOrchestrator(): void {
   // Subscribe to scout:candidates channel
-  const subscriber = redis.duplicate() as Redis;
+  const subscriber = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
 
   subscriber.subscribe(SCOUT_CHANNEL, (err) => {
-    if (err) console.error('[orchestrator] subscribe error:', err.message);
-    else console.log('[orchestrator] subscribed to scout:candidates');
+    if (err) {
+      console.error('[orchestrator] subscribe error:', err.message);
+      return;
+    }
+    console.log('[orchestrator] subscribed to scout:candidates');
+    // Only start scout AFTER subscription is confirmed
+    startScoutSubscriber(() => {});
   });
 
   subscriber.on('message', async (_channel: string, message: string) => {
+    console.log('[orchestrator] received candidate:', message.slice(0, 80));
     try {
       const candidate = JSON.parse(message) as ScoutCandidate;
       candidate.timestamp = new Date(candidate.timestamp);
       await runPipeline(candidate);
     } catch (err) {
-      console.error('[orchestrator] pipeline error:', err);
+      console.error('[orchestrator] pipeline error:', err instanceof Error ? err.stack : err);
     }
   });
 
@@ -207,9 +224,6 @@ export function startOrchestrator(): void {
       console.error('[orchestrator] redis error:', err.message);
     }
   });
-
-  // Also start the scout which feeds this channel
-  startScoutSubscriber(() => {});
 
   console.log('[orchestrator] started — Scout → Analyst → Strategy → Risk pipeline live');
 }

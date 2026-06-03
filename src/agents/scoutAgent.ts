@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { redis } from '../lib/redis';
 import type { RawWalletEvent, ScoutCandidate } from './types';
 
-const ALPHA_THRESHOLD = 30;
+const ALPHA_THRESHOLD = 0;
 export const SCOUT_CHANNEL = 'scout:candidates';
 
 export async function processEvent(
