@@ -9,6 +9,8 @@ import * as path from 'path';
 import { db, pgClient } from '../db';
 import { walletWatchlist } from '../db/schema';
 import { getConnection } from '../lib/solana';
+import { redis } from '../lib/redis';
+import { PAPER_BALANCE_KEY, INITIAL_BALANCE_SOL } from '../lib/execution/executionEngine';
 
 const LABELS = ['whale-1', 'whale-2', 'whale-3'] as const;
 const AIRDROP_SOL = 2;
@@ -87,7 +89,17 @@ async function main() {
     await airdropWithRetry(connection, keypair, label);
   }
 
-  console.log('\nSeed complete. Start the poller with: npm run poller');
+  // Init paper trading balance in Redis (only if key doesn't exist)
+  const existing = await redis.get(PAPER_BALANCE_KEY);
+  if (existing === null) {
+    await redis.set(PAPER_BALANCE_KEY, INITIAL_BALANCE_SOL.toFixed(9));
+    console.log(`\nPaper balance initialised: ${INITIAL_BALANCE_SOL} SOL`);
+  } else {
+    console.log(`\nPaper balance already set: ${existing} SOL (unchanged)`);
+  }
+
+  console.log('Seed complete. Start the poller with: npm run poller');
+  await redis.disconnect();
   await pgClient.end();
 }
 

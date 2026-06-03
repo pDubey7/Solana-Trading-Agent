@@ -13,9 +13,11 @@
     "seed": "tsx src/scripts/seed.ts",
     "poller": "tsx src/scripts/poller.ts",
     "scores": "tsx src/scripts/scoreRefresh.ts",
+    "orchestrator": "tsx src/scripts/orchestratorRunner.ts",
     "test:tx": "tsx src/scripts/sendTestTx.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.100.1",
     "@solana/web3.js": "^1.95.0",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.30.10",
@@ -27,6 +29,7 @@
     "react-dom": "^18"
   },
   "devDependencies": {
+    "@types/bs58": "^4.0.4",
     "@types/node": "^20",
     "@types/node-cron": "^3.0.11",
     "@types/react": "^18",
